@@ -1,0 +1,233 @@
+diff --git a/scripts/eval_dab.py b/scripts/eval_dab.py
+index bb44c3c..357f061 100644
+--- a/scripts/eval_dab.py
++++ b/scripts/eval_dab.py
+@@ -432,7 +432,7 @@ def main(argv: list[str] | None = None) -> int:
+     )
+     parser.add_argument(
+         "--agent-provider",
+-        choices=["anthropic", "claude-code", "openai", "codex"],
++        choices=["anthropic", "claude-code", "openai", "codex", "azure"],
+         default=None,
+         help=(
+             "Model provider for the labrat-agent driver. 'anthropic' (default) uses "
+diff --git a/src/labrat/agent/providers/__init__.py b/src/labrat/agent/providers/__init__.py
+index b471652..276dc6e 100644
+--- a/src/labrat/agent/providers/__init__.py
++++ b/src/labrat/agent/providers/__init__.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ from typing import Literal
+ 
+ from labrat.agent.providers.anthropic_direct import AnthropicProvider
++from labrat.agent.providers.azure_responses import AzureResponsesProvider
+ from labrat.agent.providers.base import RATE_LIMIT_MESSAGE, ModelProvider, RateLimitError
+ from labrat.agent.providers.claude_code import ClaudeCodeProvider
+ from labrat.agent.providers.codex_subscription import (
+@@ -15,8 +16,8 @@ from labrat.agent.providers.codex_subscription import (
+ )
+ from labrat.agent.providers.openai_compatible import OpenAICompatibleProvider
+ 
+-ProviderName = Literal["anthropic", "claude-code", "openai", "codex"]
+-PROVIDER_NAMES: tuple[ProviderName, ...] = ("anthropic", "claude-code", "openai", "codex")
++ProviderName = Literal["anthropic", "claude-code", "openai", "codex", "azure"]
++PROVIDER_NAMES: tuple[ProviderName, ...] = ("anthropic", "claude-code", "openai", "codex", "azure")
+ 
+ 
+ def build_provider(
+@@ -60,6 +61,8 @@ def build_provider(
+             reasoning_effort=resolved_reasoning,
+             cache_key=cache_key,
+         )
++    if name == "azure":
++        return AzureResponsesProvider(model=model, reasoning_effort=reasoning, cache_key=cache_key)
+     raise ValueError(f"Unknown provider {name!r}. Use one of {PROVIDER_NAMES}.")
+ 
+ 
+@@ -69,6 +72,7 @@ __all__ = [
+     "PROVIDER_NAMES",
+     "RATE_LIMIT_MESSAGE",
+     "AnthropicProvider",
++    "AzureResponsesProvider",
+     "ClaudeCodeProvider",
+     "CodexSubscriptionProvider",
+     "ModelProvider",
+diff --git a/src/labrat/agent/providers/azure_responses.py b/src/labrat/agent/providers/azure_responses.py
+new file mode 100644
+index 0000000..b45954d
+--- /dev/null
++++ b/src/labrat/agent/providers/azure_responses.py
+@@ -0,0 +1,136 @@
++"""Azure OpenAI Responses API provider (local patch for the DAB harness).
++
++Reuses the Codex provider's request builder / replay logic (stateless, store=False,
++encrypted reasoning passback) but talks to an Azure OpenAI deployment through the
++official SDK instead of the ChatGPT-subscription endpoint. Credentials come from the
++standard AZURE_API_KEY / AZURE_API_BASE / AZURE_API_VERSION variables.
++"""
++
++from __future__ import annotations
++
++import copy
++import os
++from collections.abc import AsyncIterator
++from typing import Any
++
++from labrat.agent.loop import ContentBlock, TextBlock
++from labrat.agent.providers.base import ModelProvider, RateLimitError
++from labrat.agent.providers.codex_subscription import (
++    CodexSubscriptionProvider,
++    _extract_usage,
++    _function_call_block,
++    _reasoning_input_item,
++    _response_output_cursor,
++)
++
++_TIMEOUT_SECONDS = 600
++
++
++class AzureResponsesProvider(CodexSubscriptionProvider):
++    def __init__(
++        self,
++        model: str,
++        reasoning_effort: str | None = "medium",
++        cache_key: str | None = None,
++        *,
++        _shared_usage: dict[str, int] | None = None,
++        _shared_request_usage: list[dict[str, Any]] | None = None,
++        _shared_features: dict[str, bool] | None = None,
++        _conversation_id: str | None = None,
++    ) -> None:
++        # Parent validates against Codex model ids; init with a placeholder and then
++        # override with the Azure deployment name (non-"lite" request path).
++        super().__init__(
++            model="gpt-5.5",
++            reasoning_effort="medium",
++            cache_key=cache_key,
++            _shared_usage=_shared_usage,
++            _shared_request_usage=_shared_request_usage,
++            _shared_features=_shared_features,
++            _conversation_id=_conversation_id,
++        )
++        self._model = model
++        self._reasoning_effort = reasoning_effort or "medium"
++        self._wire_reasoning_effort = self._reasoning_effort
++
++    def bind_conversation(self) -> ModelProvider:
++        return AzureResponsesProvider(
++            model=self._model,
++            reasoning_effort=self._reasoning_effort,
++            cache_key=self._cache_key,
++            _shared_usage=self.usage,
++            _shared_request_usage=self.request_usage,
++            _shared_features=self._shared_features,
++        )
++
++    def _azure_body(
++        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], system: str
++    ) -> dict[str, Any]:
++        body = self._to_responses_request(messages, tools, system)
++        body.pop("stream", None)
++        body.pop("prompt_cache_key", None)
++        body["reasoning"] = {"effort": self._wire_reasoning_effort}
++        return body
++
++    async def stream(
++        self,
++        messages: list[dict[str, Any]],
++        tools: list[dict[str, Any]],
++        system: str,
++    ) -> AsyncIterator[ContentBlock]:
++        import openai
++
++        client = openai.AsyncAzureOpenAI(
++            azure_endpoint=os.environ["AZURE_API_BASE"],
++            api_key=os.environ["AZURE_API_KEY"],
++            api_version=os.environ.get("AZURE_API_VERSION", "2025-04-01-preview"),
++            timeout=_TIMEOUT_SECONDS,
++            max_retries=2,
++        )
++        body = self._azure_body(messages, tools, system)
++        request_mode = self._last_request_mode
++        self.usage["http_attempts"] += 1
++
++        async def _emit() -> AsyncIterator[ContentBlock]:
++            try:
++                response = await client.responses.create(**body)
++            except openai.RateLimitError as exc:
++                raise RateLimitError(response=exc.response) from exc
++            resp = response.model_dump(mode="json", exclude_none=True)
++            if resp.get("status") not in (None, "completed"):
++                raise RuntimeError(
++                    f"Azure Responses status={resp.get('status')} "
++                    f"{resp.get('incomplete_details') or resp.get('error')}"
++                )
++            output_items: list[dict[str, Any]] = []
++            current_reasoning: dict[str, Any] | None = None
++            for item in resp.get("output", []):
++                output_items.append(copy.deepcopy(item))
++                itype = item.get("type")
++                if itype == "reasoning":
++                    current_reasoning = _reasoning_input_item(item)
++                elif itype == "function_call":
++                    call_id = str(item.get("call_id") or item.get("id") or "")
++                    if call_id and current_reasoning is not None:
++                        self._reasoning_by_call_id[call_id] = current_reasoning
++                    yield _function_call_block(item)
++                elif itype == "message":
++                    text = "".join(
++                        c.get("text", "")
++                        for c in item.get("content", [])
++                        if c.get("type") == "output_text"
++                    )
++                    if text:
++                        yield TextBlock(text=text)
++            usage = _extract_usage({"type": "response.completed", "response": resp})
++            if usage is not None:
++                self._add_usage(
++                    usage,
++                    response_id=resp.get("id"),
++                    request_mode=request_mode,
++                )
++            self._replay_items = copy.deepcopy(body["input"])
++            self._replay_items.extend(copy.deepcopy(output_items))
++            self._expected_assistant_cursor = _response_output_cursor(output_items)
++
++        return _emit()
+diff --git a/src/labrat/eval/benchmarks/dab/env.py b/src/labrat/eval/benchmarks/dab/env.py
+index 35bd50b..6dcd2fb 100644
+--- a/src/labrat/eval/benchmarks/dab/env.py
++++ b/src/labrat/eval/benchmarks/dab/env.py
+@@ -24,6 +24,7 @@ Design (Phase 4):
+ from __future__ import annotations
+ 
+ import logging
++import os
+ from pathlib import Path
+ from typing import Any, Literal
+ 
+@@ -37,6 +38,16 @@ from labrat.db.duckdb_engine import DuckDBConnection
+ logger = logging.getLogger(__name__)
+ 
+ 
++def _pg_conninfo(dbname: str) -> str:
++    """libpq conninfo; honors PG_HOST/PG_PORT/PG_USER (local DAB patch). The password is NOT put in the
++    conninfo (it would leak into traces/errors); libpq reads PGPASSWORD from the environment.."""
++    parts = [f"host={os.environ.get('PG_HOST', 'localhost')}", f"dbname={dbname}"]
++    for key, var in (("port", "PG_PORT"), ("user", "PG_USER")):
++        if os.environ.get(var):
++            parts.append(f"{key}={os.environ[var]}")
++    return " ".join(parts)
++
++
+ class AttachSpec(BaseModel):
+     """A secondary database the agent can pull into the primary session via attach_database.
+ 
+@@ -119,7 +130,7 @@ def build_dab_task_env(db_config_path: Path) -> DabTaskEnv:
+             attachable.append(
+                 AttachSpec(
+                     alias=name,
+-                    path=f"host=localhost dbname={spec['db_name']}",
++                    path=_pg_conninfo(str(spec["db_name"])),
+                     db_type="postgres",
+                 )
+             )
