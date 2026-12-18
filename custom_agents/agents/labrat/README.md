@@ -15,3 +15,8 @@ Run: `python -m custom_agents.run --agent labrat --llm <deployment> --tasks subs
 
 Caveats: LabRat needs the PG/Mongo DBs loaded persistently; DataAgent drops them per task, so do not
 run both concurrently. `--informed-*` packs (benchmark-tuned) are never enabled; hints follow `--use_hints`.
+
+Rate limits: the `azure` provider shares one cross-process token/request budget per deployment
+(file lock in $TMPDIR, `LABRAT_AZURE_TPM` default 100000, `LABRAT_AZURE_RPM` default 100; gpt-6-luna
+deployment limit is 125k TPM / 125 RPM). On 429 it waits `retry-after` and repeats the same request
+(logs `[azure-429] ...` with headers/body to labrat_stdout.log) instead of failing the trial.

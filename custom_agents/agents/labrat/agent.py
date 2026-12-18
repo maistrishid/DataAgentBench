@@ -51,7 +51,8 @@ class LabratAgent(Agent):
                "--driver", "labrat-agent", "--agent-provider", self.config.get("provider", "azure"),
                "--agent-model", task.llm, "--agent-reasoning", self.config.get("reasoning", "high"),
                "--no-hints" if not task.use_hints else "--hints",
-               "--tasks", f"{task.dataset}:{task.query}", "--n-trials", "1",
+               # LabRat lowercases dataset ids (DEPS_DEV_V1 -> deps_dev_v1)
+               "--tasks", f"{task.dataset.lower()}:{task.query}", "--n-trials", "1",
                "--agent-timeout", str(timeout), "--output-dir", str(out / "labrat_out")]
         if self.config.get("cartograph", "1") != "0":
             cmd.append("--agent-cartograph")
@@ -62,18 +63,20 @@ class LabratAgent(Agent):
                "PGPASSWORD": str(PG_PASSWORD)}
         proc = subprocess.run(cmd, cwd=LABRAT_DIR, env=env, capture_output=True, text=True,
                               timeout=timeout + 300)
-        (out / "labrat_stdout.log").write_text((proc.stdout or "") + "\n--- stderr ---\n" + (proc.stderr or ""))
-        trials = out / "labrat_out" / "trials.jsonl"
-        if not trials.exists():
-            return AgentResult(answer="", terminate_reason=f"labrat_failed (rc={proc.returncode})")
-        t = json.loads(trials.read_text().splitlines()[0])
+        (out / "labrat_stdout.log").write_text(
+            (proc.stdout or "") + "\n--- stderr ---\n" + (proc.stderr or ""))
+        trials, sub_path = out / "labrat_out" / "trials.jsonl", out / "labrat_out" / "submission.json"
+        lines = trials.read_text().splitlines() if trials.exists() else []
+        if not lines:
+            return AgentResult(answer="", terminate_reason=f"labrat_no_trials (rc={proc.returncode})")
+        t = json.loads(lines[0])
         reason = t.get("reason", "")
-        sub = json.loads((out / "labrat_out" / "submission.json").read_text())
-        answer = sub[0]["answer"] if sub else ""
-        if reason.startswith("infra:"):
-            return AgentResult(answer="", terminate_reason=reason, meta={"labrat": t})
         usage = (t.get("meta") or {}).get("usage", {})
-        return AgentResult(answer=answer, llm_calls=usage.get("requests"),
+        if reason.startswith("infra:") or not sub_path.exists():
+            return AgentResult(answer="", terminate_reason=reason or "labrat_no_submission",
+                               llm_calls=usage.get("requests"))
+        sub = json.loads(sub_path.read_text())
+        return AgentResult(answer=sub[0]["answer"] if sub else "", llm_calls=usage.get("requests"),
                            terminate_reason=reason or None, meta={"usage": usage})
 
 
