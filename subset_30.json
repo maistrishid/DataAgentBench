@@ -1,0 +1,272 @@
+[
+ {
+  "dataset": "DEPS_DEV_V1",
+  "query": "2",
+  "dir": "query_DEPS_DEV_V1",
+  "opus_pass": 4,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "GITHUB_REPOS",
+  "query": "3",
+  "dir": "query_GITHUB_REPOS",
+  "opus_pass": 5,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "agnews",
+  "query": "1",
+  "dir": "query_agnews",
+  "opus_pass": 5,
+  "dbs": "mongo,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "bookreview",
+  "query": "1",
+  "dir": "query_bookreview",
+  "opus_pass": 5,
+  "dbs": "postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "bookreview",
+  "query": "2",
+  "dir": "query_bookreview",
+  "opus_pass": 5,
+  "dbs": "postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "bookreview",
+  "query": "3",
+  "dir": "query_bookreview",
+  "opus_pass": 5,
+  "dbs": "postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "1",
+  "dir": "query_crmarenapro",
+  "opus_pass": 5,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "6",
+  "dir": "query_crmarenapro",
+  "opus_pass": 4,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "10",
+  "dir": "query_crmarenapro",
+  "opus_pass": 5,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "googlelocal",
+  "query": "1",
+  "dir": "query_googlelocal",
+  "opus_pass": 5,
+  "dbs": "postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "googlelocal",
+  "query": "4",
+  "dir": "query_googlelocal",
+  "opus_pass": 5,
+  "dbs": "postgres,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "music_brainz_20k",
+  "query": "3",
+  "dir": "query_music_brainz_20k",
+  "opus_pass": 5,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "stockindex",
+  "query": "1",
+  "dir": "query_stockindex",
+  "opus_pass": 5,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "stockindex",
+  "query": "2",
+  "dir": "query_stockindex",
+  "opus_pass": 5,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "stockmarket",
+  "query": "1",
+  "dir": "query_stockmarket",
+  "opus_pass": 5,
+  "dbs": "duckdb,sqlite",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "yelp",
+  "query": "2",
+  "dir": "query_yelp",
+  "opus_pass": 4,
+  "dbs": "duckdb,mongo",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "yelp",
+  "query": "5",
+  "dir": "query_yelp",
+  "opus_pass": 5,
+  "dbs": "duckdb,mongo",
+  "stratum": "easy",
+  "weight": 1.4705882352941178
+ },
+ {
+  "dataset": "DEPS_DEV_V1",
+  "query": "1",
+  "dir": "query_DEPS_DEV_V1",
+  "opus_pass": 1,
+  "dbs": "duckdb,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "GITHUB_REPOS",
+  "query": "1",
+  "dir": "query_GITHUB_REPOS",
+  "opus_pass": 0,
+  "dbs": "duckdb,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "PANCANCER_ATLAS",
+  "query": "1",
+  "dir": "query_PANCANCER_ATLAS",
+  "opus_pass": 0,
+  "dbs": "duckdb,postgres",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "PATENTS",
+  "query": "1",
+  "dir": "query_PATENTS",
+  "opus_pass": 0,
+  "dbs": "postgres,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "agnews",
+  "query": "3",
+  "dir": "query_agnews",
+  "opus_pass": 0,
+  "dbs": "mongo,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "12",
+  "dir": "query_crmarenapro",
+  "opus_pass": 0,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "googlelocal",
+  "query": "2",
+  "dir": "query_googlelocal",
+  "opus_pass": 0,
+  "dbs": "postgres,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "music_brainz_20k",
+  "query": "1",
+  "dir": "query_music_brainz_20k",
+  "opus_pass": 0,
+  "dbs": "duckdb,sqlite",
+  "stratum": "hard",
+  "weight": 1.625
+ },
+ {
+  "dataset": "PANCANCER_ATLAS",
+  "query": "3",
+  "dir": "query_PANCANCER_ATLAS",
+  "opus_pass": 2,
+  "dbs": "duckdb,postgres",
+  "stratum": "mid",
+  "weight": 1.4
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "2",
+  "dir": "query_crmarenapro",
+  "opus_pass": 3,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "mid",
+  "weight": 1.4
+ },
+ {
+  "dataset": "crmarenapro",
+  "query": "7",
+  "dir": "query_crmarenapro",
+  "opus_pass": 2,
+  "dbs": "duckdb,postgres,sqlite",
+  "stratum": "mid",
+  "weight": 1.4
+ },
+ {
+  "dataset": "yelp",
+  "query": "1",
+  "dir": "query_yelp",
+  "opus_pass": 3,
+  "dbs": "duckdb,mongo",
+  "stratum": "mid",
+  "weight": 1.4
+ },
+ {
+  "dataset": "yelp",
+  "query": "7",
+  "dir": "query_yelp",
+  "opus_pass": 3,
+  "dbs": "duckdb,mongo",
+  "stratum": "mid",
+  "weight": 1.4
+ }
+]

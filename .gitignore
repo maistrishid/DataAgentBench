@@ -106,3 +106,5 @@ query_yelp/query*/ground_truth.py
 # manual_querycode/ IS shipped (see PROVENANCE.md) for full reproducibility.
 query_cve/clean/
 query_usaspending/clean/
+custom_agents/runs/
+custom_agents/submissions/

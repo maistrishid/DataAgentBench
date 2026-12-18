@@ -6,8 +6,9 @@ from pathlib import Path
 from datetime import datetime
 import time
 import logging
-from openai import AzureOpenAI, OpenAI
+from openai import AzureOpenAI, OpenAI, BadRequestError
 from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageToolCall
+from openai.types.chat.chat_completion_message_function_tool_call import Function as ToolCallFunction
 from dotenv import load_dotenv
 from common_scaffold.prompts import prompt_builder
 from common_scaffold.tools.BaseTool import BaseTool
@@ -73,6 +74,12 @@ class DataAgent:
         self.logger.info(f"\tmax_iterations: {self.max_iterations}")
         self.llm_call_count = 0
         load_dotenv()
+        # Call the model through the Responses API instead of chat.completions
+        # (needed e.g. for models that reject function tools + reasoning in chat.completions).
+        self.use_responses_api = os.getenv("USE_RESPONSES_API", "").strip().lower() in ("1", "true", "yes")
+        self._prev_response_id = None   # Responses API server-side conversation state
+        self._responses_sent_idx = 0    # index in self.messages up to which items were already sent
+        self.logger.info(f"\tuse_responses_api: {self.use_responses_api}")
         if "gpt" in deployment_name.lower():
             self.client = AzureOpenAI(
                 api_key=os.getenv("AZURE_API_KEY"),
@@ -186,22 +193,93 @@ class DataAgent:
             "tool_log_path": str(self.tool_log_path),
         }
         
+    def _responses_input_items(self):
+        """Convert chat-format messages not yet sent into Responses API input items.
+
+        The server keeps the conversation (incl. reasoning) via previous_response_id, so
+        assistant messages are skipped: only new user messages and tool outputs are sent.
+        """
+        items = []
+        for m in self.messages[self._responses_sent_idx:]:
+            if m["role"] == "user":
+                items.append({"role": "user", "content": m["content"]})
+            elif m["role"] == "tool":
+                items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": m["content"]})
+        return items
+
+    def _responses_tools(self):
+        tools = []
+        for tool in self.tools.values():
+            spec = tool.get_spec()
+            fn = spec.get("function", spec)
+            tools.append({
+                "type": "function",
+                "name": fn["name"],
+                "description": fn.get("description", ""),
+                "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+                "strict": False,  # same (non-strict) behaviour as chat.completions
+            })
+        return tools
+
+    def _call_responses(self):
+        kwargs = {}
+        if self._prev_response_id is None:
+            system = [m["content"] for m in self.messages if m["role"] == "system"]
+            if system:
+                kwargs["instructions"] = system[0]
+        else:
+            kwargs["previous_response_id"] = self._prev_response_id
+        response = self.client.responses.create(
+            model=self.deployment_name,
+            input=self._responses_input_items(),
+            tools=self._responses_tools(),
+            store=True,
+            timeout=600,
+            **kwargs,
+        )
+        # advance state only after a successful call (failed attempts are retried with the same input)
+        self._prev_response_id = response.id
+        self._responses_sent_idx = len(self.messages)
+        return response
+
+    @staticmethod
+    def _responses_to_message(response) -> ChatCompletionMessage:
+        """Adapt a Responses API result to the ChatCompletionMessage shape the agent loop expects."""
+        calls = [
+            ChatCompletionMessageToolCall(
+                id=item.call_id,
+                type="function",
+                function=ToolCallFunction(name=item.name, arguments=item.arguments),
+            )
+            for item in response.output if item.type == "function_call"
+        ]
+        return ChatCompletionMessage(
+            role="assistant",
+            content=(response.output_text or None) if not calls else None,
+            tool_calls=calls or None,
+        )
+
     def call_llm(self):
         # vllm tool calling: https://docs.vllm.ai/en/v0.6.0/getting_started/examples/openai_chat_completion_client_with_tools.html
         start = time.time()
         response = None
         for attempt in range(3):
-            try: 
-                response = self.client.chat.completions.create(
-                    model=self.deployment_name,
-                    messages=self.messages,
-                    tools=[tool.get_spec() for tool in self.tools.values()],
-                    timeout=600,
-                )
+            try:
+                if self.use_responses_api:
+                    response = self._call_responses()
+                else:
+                    response = self.client.chat.completions.create(
+                        model=self.deployment_name,
+                        messages=self.messages,
+                        tools=[tool.get_spec() for tool in self.tools.values()],
+                        timeout=600,
+                    )
                 break
             except Exception as e:
                 response = None
                 self.terminate_reason = f"llm_response_failed ({type(e).__name__}): {str(e)}"
+                if isinstance(e, BadRequestError):
+                    break  # a 400 will not succeed on retry
                 time.sleep(80)
         end = time.time()
 
@@ -228,7 +306,12 @@ class DataAgent:
         with open(self.llm_log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(log_entry) + "\n")
 
-        response_msg = response.choices[0].message if response is not None else None
+        if response is None:
+            response_msg = None
+        elif self.use_responses_api:
+            response_msg = self._responses_to_message(response)
+        else:
+            response_msg = response.choices[0].message
         if response_msg != None:
             self.logger.debug(f"\n{'-' * 10}\nLLM response message:\n{response_msg.to_dict()}\n{'-' * 10}\n")
         
