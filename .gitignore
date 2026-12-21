@@ -109,3 +109,4 @@ query_usaspending/clean/
 custom_agents/runs/
 custom_agents/submissions/
 .env.*
+custom_agents/vendor/datus-venv/
