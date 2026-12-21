@@ -3,10 +3,18 @@
 Runs run_agent.py once per task, validates the answer with the task's own
 validate.py, and reports weighted / baseline-corrected accuracy.
 
-Tasks of the same dataset share DB names, so they run sequentially;
-different datasets run in parallel (--workers).
+Tasks of the same dataset share DB names (load_db drops and reloads them), so
+everything touching one dataset runs sequentially, across models too; different
+datasets run in parallel (--workers).
+
+Several models can be compared in one invocation:
+  --model gpt-5.6-luna=.env.luna56 --model gpt-6-luna=.env.luna6
+The optional env file overrides the process environment of that model's
+subprocesses only (API endpoint/key, USE_RESPONSES_API, ...); anything it does
+not set still comes from .env.
 """
 import json
+import os
 import subprocess
 import sys
 import time
@@ -16,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 from common_scaffold.validate.validate import validate  # noqa: E402
@@ -24,18 +34,19 @@ from common_scaffold.validate.validate import validate  # noqa: E402
 POOL_BASELINE = 0.64
 
 
-def run_task(task, args, root_name):
+def run_task(task, args, model, root_name):
     query_dir = ROOT / task["dir"] / f"query{task['query']}"
     cmd = [sys.executable, str(ROOT / "run_agent.py"),
            "--dataset", task["dir"].replace("query_", "", 1),
            "--query_id", str(task["query"]),
-           "--llm", args.llm,
+           "--llm", model["name"],
            "--iterations", str(args.iterations),
            "--root_name", root_name]  # no --use_hints: hints stay off
     t0 = time.time()
     status = "ok"
     try:
-        subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=args.timeout)
+        subprocess.run(cmd, cwd=ROOT, env={**os.environ, **model["env"]},
+                       capture_output=True, text=True, timeout=args.timeout)
     except subprocess.TimeoutExpired:
         status = "timeout"
     rec = {**task, "status": status, "duration": round(time.time() - t0, 1)}
@@ -52,16 +63,17 @@ def run_task(task, args, root_name):
         rec.update(is_valid=bool(v["is_valid"]), answer=answer, reason=v["reason"])
     except Exception as e:  # validator crash counts as a failure, but is flagged
         rec.update(is_valid=False, answer=answer, reason=f"validator_error: {e}")
-    print(f"[{'PASS' if rec['is_valid'] else 'FAIL'}] {task['dataset']}/{task['query']} "
+    print(f"[{'PASS' if rec['is_valid'] else 'FAIL'}] {model['name']} {task['dataset']}/{task['query']} "
           f"({rec['duration']}s, calls={rec.get('llm_calls')}, {rec['status']})", flush=True)
     return rec
 
 
-def run_group(tasks, args, root_name, out):
+def run_group(tasks, args, models):
     for t in tasks:
-        rec = run_task(t, args, root_name)
-        with open(out, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec) + "\n")
+        for m in models:  # same dataset, one run at a time: shared DB names
+            rec = run_task(t, args, m, m["root_name"])
+            with open(m["out"], "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
 
 
 def summarize(recs):
@@ -85,7 +97,8 @@ def summarize(recs):
 
 if __name__ == "__main__":
     p = ArgumentParser()
-    p.add_argument("--llm", required=True)
+    p.add_argument("--model", action="append", required=True, metavar="NAME[=ENVFILE]",
+                   help="deployment name, optionally with an env file; repeat for several models")
     p.add_argument("--iterations", type=int, default=100)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--timeout", type=int, default=3600, help="per-task wall clock, seconds")
@@ -97,17 +110,25 @@ if __name__ == "__main__":
     if args.only:
         tasks = [t for t in tasks if f"{t['dataset']}:{t['query']}" in args.only]
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    root_name = f"subset30_{args.llm}_{stamp}"
     out_dir = ROOT / "subset_results"
     out_dir.mkdir(exist_ok=True)
-    out = out_dir / f"{root_name}.jsonl"
-    print(f"run: {root_name}, tasks: {len(tasks)}, results -> {out}", flush=True)
+    models = []
+    for spec in args.model:
+        name, _, envfile = spec.partition("=")
+        env = {k: v for k, v in dotenv_values(ROOT / envfile).items() if v is not None} if envfile else {}
+        root_name = f"subset30_{name}_{stamp}"
+        models.append({"name": name, "env": env, "root_name": root_name,
+                       "out": out_dir / f"{root_name}.jsonl"})
+        print(f"run: {root_name}, tasks: {len(tasks)}, env overrides: {sorted(env)}, "
+              f"results -> {models[-1]['out']}", flush=True)
 
     groups = defaultdict(list)
     for t in tasks:
         groups[t["dataset"]].append(t)
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for fut in [ex.submit(run_group, g, args, root_name, out) for g in groups.values()]:
+        for fut in [ex.submit(run_group, g, args, models) for g in groups.values()]:
             fut.result()
 
-    summarize([json.loads(l) for l in out.read_text().splitlines()])
+    for m in models:
+        print(f"\n===== {m['name']} =====")
+        summarize([json.loads(l) for l in m["out"].read_text().splitlines()])

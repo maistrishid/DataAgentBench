@@ -108,3 +108,4 @@ query_cve/clean/
 query_usaspending/clean/
 custom_agents/runs/
 custom_agents/submissions/
+.env.*
