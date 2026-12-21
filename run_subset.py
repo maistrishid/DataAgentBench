@@ -12,6 +12,12 @@ Several models can be compared in one invocation:
 The optional env file overrides the process environment of that model's
 subprocesses only (API endpoint/key, USE_RESPONSES_API, ...); anything it does
 not set still comes from .env.
+
+By default each task runs the stock DataAgent (run_agent.py). Any custom agent from
+custom_agents/agents/<name>/ (Datus, LabRat, ...) runs through the same machinery:
+  --agent datus --agent-config reasoning=high --model gpt-6-luna=.env.luna6
+Custom agents are executed via `python -m custom_agents.run` (one task per subprocess, same
+per-model env overrides, same per-dataset sequencing); traces land in custom_agents/runs/<root_name>/.
 """
 import json
 import os
@@ -34,14 +40,44 @@ from common_scaffold.validate.validate import validate  # noqa: E402
 POOL_BASELINE = 0.64
 
 
+def build_cmd(task, args, model, root_name):
+    if not args.agent:
+        return [sys.executable, str(ROOT / "run_agent.py"),
+                "--dataset", task["dir"].replace("query_", "", 1),
+                "--query_id", str(task["query"]),
+                "--llm", model["name"],
+                "--iterations", str(args.iterations),
+                "--root_name", root_name]  # no --use_hints: hints stay off
+    run_dir = ROOT / "custom_agents" / "runs" / root_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    one = run_dir / f"_task_{task['dataset']}_{task['query']}.json"
+    one.write_text(json.dumps([{"dataset": task["dataset"], "query": str(task["query"])}]))
+    return [sys.executable, "-m", "custom_agents.run", "--agent", args.agent, "--llm", model["name"],
+            "--tasks", str(one), "--runs", "1", "--workers", "1", "--iterations", str(args.iterations),
+            "--out", str(run_dir), "--config", *args.agent_config]  # no --use_hints
+
+
+def read_result(task, args, query_dir, root_name):
+    """-> (answer, terminate_reason, llm_calls), or None when the agent left no result."""
+    if not args.agent:
+        final = query_dir / "logs" / "data_agent" / root_name / "final_agent.json"
+        if not final.exists():
+            return None
+        f = json.loads(final.read_text())
+        return f.get("final_result") or "", f.get("terminate_reason"), f.get("llm_call_count")
+    answers = ROOT / "custom_agents" / "runs" / root_name / "answers.jsonl"
+    if not answers.exists():
+        return None
+    recs = [json.loads(l) for l in answers.read_text().splitlines()]
+    recs = [r for r in recs if r["dataset"] == task["dataset"] and str(r["query"]) == str(task["query"])]
+    if not recs:
+        return None
+    return recs[-1]["answer"], recs[-1].get("terminate_reason"), recs[-1].get("llm_calls")
+
+
 def run_task(task, args, model, root_name):
     query_dir = ROOT / task["dir"] / f"query{task['query']}"
-    cmd = [sys.executable, str(ROOT / "run_agent.py"),
-           "--dataset", task["dir"].replace("query_", "", 1),
-           "--query_id", str(task["query"]),
-           "--llm", model["name"],
-           "--iterations", str(args.iterations),
-           "--root_name", root_name]  # no --use_hints: hints stay off
+    cmd = build_cmd(task, args, model, root_name)
     t0 = time.time()
     status = "ok"
     try:
@@ -50,14 +86,12 @@ def run_task(task, args, model, root_name):
     except subprocess.TimeoutExpired:
         status = "timeout"
     rec = {**task, "status": status, "duration": round(time.time() - t0, 1)}
-    final = query_dir / "logs" / "data_agent" / root_name / "final_agent.json"
     answer, reason = "", status
-    if final.exists():
-        f = json.loads(final.read_text())
-        answer, reason = f.get("final_result") or "", f.get("terminate_reason")
-        rec["llm_calls"] = f.get("llm_call_count")
+    res = read_result(task, args, query_dir, root_name)
+    if res is not None:
+        answer, reason, rec["llm_calls"] = res
     else:
-        rec["status"] = "no_final_agent_json" if status == "ok" else status
+        rec["status"] = "no_result" if status == "ok" else status
     try:
         v = validate(query_dir, answer, reason)
         rec.update(is_valid=bool(v["is_valid"]), answer=answer, reason=v["reason"])
@@ -99,6 +133,9 @@ if __name__ == "__main__":
     p = ArgumentParser()
     p.add_argument("--model", action="append", required=True, metavar="NAME[=ENVFILE]",
                    help="deployment name, optionally with an env file; repeat for several models")
+    p.add_argument("--agent", help="custom agent from custom_agents/agents/<name> (default: stock DataAgent)")
+    p.add_argument("--agent-config", nargs="*", default=[], metavar="KEY=VALUE",
+                   help="options for the custom agent (custom_agents.run --config)")
     p.add_argument("--iterations", type=int, default=100)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--timeout", type=int, default=3600, help="per-task wall clock, seconds")
@@ -116,7 +153,7 @@ if __name__ == "__main__":
     for spec in args.model:
         name, _, envfile = spec.partition("=")
         env = {k: v for k, v in dotenv_values(ROOT / envfile).items() if v is not None} if envfile else {}
-        root_name = f"subset30_{name}_{stamp}"
+        root_name = f"subset30_{args.agent + '_' if args.agent else ''}{name}_{stamp}"
         models.append({"name": name, "env": env, "root_name": root_name,
                        "out": out_dir / f"{root_name}.jsonl"})
         print(f"run: {root_name}, tasks: {len(tasks)}, env overrides: {sorted(env)}, "

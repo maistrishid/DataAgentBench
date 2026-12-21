@@ -7,7 +7,7 @@ python3.12 -m venv custom_agents/vendor/datus-venv
 custom_agents/vendor/datus-venv/bin/pip install datus-agent==0.4.7 datus-postgresql 'datus-mongodb[sql]==0.1.0'
 set -a; . ./.env; set +a
 venv/bin/python -m custom_agents.run --agent datus --llm gpt-6-luna --tasks subset_30.json --runs 1 \
-    --workers 2 --config envfile=.env.luna6 timeout=1800
+    --workers 2 --config timeout=1800
 ```
 
 - `agent.py`: per task builds an isolated `agent.yml` (one datasource per `db_clients` entry, same names as

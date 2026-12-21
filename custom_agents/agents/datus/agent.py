@@ -9,7 +9,8 @@ limiter), keep the full event stream as the trace, take the final assistant mess
 Isolation: agent.home, workspace and sessions live under task.trace_dir, so nothing (memory, KB,
 sessions) carries over between trials. Bash runs in a strict, network-less sandbox rooted at that
 workspace, filesystem tools are strict, SQL is read-only -> the agent cannot see ground truth.
-Config (--config key=value): envfile=.env.luna6  timeout=1800  reasoning=<effort>  permission=dangerous
+Azure settings (AZURE_API_BASE/KEY) come from the process env (run_subset.py --model NAME=ENVFILE).
+Config (--config key=value): timeout=1800  reasoning=<effort>  permission=dangerous
 No hints and no knowledge-base seeding: the prompt is db_description.txt + the question.
 """
 import json
@@ -20,7 +21,6 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import yaml
-from dotenv import dotenv_values
 
 from custom_agents.base import ROOT, Agent, AgentResult, Task
 from custom_agents.dbs import ensure_dbs
@@ -109,8 +109,6 @@ class DatusAgent(Agent):
         home.mkdir(parents=True, exist_ok=True)
         workspace.mkdir(parents=True, exist_ok=True)
         env = {**os.environ, "DATUS_LOG_LEVEL": "INFO"}
-        if self.config.get("envfile"):  # per-model AZURE_API_* overrides, e.g. envfile=.env.luna6
-            env.update({k: v for k, v in dotenv_values(ROOT / self.config["envfile"]).items() if v is not None})
         conf, default = build_config(task, home, workspace, self.config, env)
         (out / "agent.yml").write_text(yaml.safe_dump(conf, sort_keys=False))
         prompt = f"{task.db_description}\n\nQuestion:\n{task.question}"
