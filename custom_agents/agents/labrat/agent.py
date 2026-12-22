@@ -6,7 +6,7 @@ Per task we (1) make sure the dataset's Postgres/Mongo databases are loaded
 at the same time), (2) run eval_dab.py with --n-trials 1 into task.trace_dir,
 (3) read the answer from its trials.jsonl / submission.json.
 
-Config (--config key=value): reasoning=high  timeout=1200  cartograph=1  extra="--flag ..."
+Config (--config key=value): reasoning=high  timeout=1200  cartograph=1  verify=0|1 (--agent-verify)  extra="--flag ..."
 Prompt packs --informed-* (benchmark-tuned) are intentionally never enabled.
 """
 import json
@@ -15,26 +15,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 from custom_agents.base import ROOT, Agent, AgentResult, Task
+from custom_agents.dbs import ensure_dbs
 
 sys.path.insert(0, str(ROOT))
-from common_scaffold.tools.db_utils import mongo_utils, postgres_utils  # noqa: E402
 from common_scaffold.tools.db_utils.db_config import PG_HOST, PG_PASSWORD, PG_PORT, PG_USER  # noqa: E402
 
 LABRAT_DIR = ROOT / "custom_agents" / "vendor" / "labrat"
-
-
-def ensure_dbs(task: Task) -> None:
-    """Load the dataset's PG/Mongo dumps if missing (LabRat expects them to exist)."""
-    cfg = yaml.safe_load(task.db_config_path.read_text())
-    for spec in (cfg.get("db_clients") or {}).values():
-        kind = str(spec.get("db_type", "")).lower()
-        if kind == "postgres" and not postgres_utils.check_db_exists(spec["db_name"]):
-            postgres_utils.load_db(str(task.db_dir / spec["sql_file"]), spec["db_name"])
-        elif kind == "mongo" and not mongo_utils.check_db_exists(spec["db_name"]):
-            mongo_utils.load_db(str(task.db_dir / spec["dump_folder"]), spec["db_name"])
 
 
 class LabratAgent(Agent):
@@ -58,9 +45,13 @@ class LabratAgent(Agent):
             cmd.append("--agent-cartograph")
         if "max_turns" in self.config:
             cmd += ["--max-turns", str(self.config["max_turns"])]
+        if self.config.get("verify", "0") not in ("0", "", "false"):
+            cmd.append("--agent-verify")
         cmd += self.config.get("extra", "").split()
         env = {**os.environ, "PG_HOST": str(PG_HOST), "PG_PORT": str(PG_PORT), "PG_USER": str(PG_USER),
-               "PGPASSWORD": str(PG_PASSWORD)}
+               "PGPASSWORD": str(PG_PASSWORD),
+               # lets the provider inside LabRat's venv import custom_agents.ratelimit
+               "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
         proc = subprocess.run(cmd, cwd=LABRAT_DIR, env=env, capture_output=True, text=True,
                               timeout=timeout + 300)
         (out / "labrat_stdout.log").write_text(

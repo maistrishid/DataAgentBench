@@ -53,10 +53,10 @@ index b471652..276dc6e 100644
      "ModelProvider",
 diff --git a/src/labrat/agent/providers/azure_responses.py b/src/labrat/agent/providers/azure_responses.py
 new file mode 100644
-index 0000000..5fa8ff6
+index 0000000..d62e3b1
 --- /dev/null
 +++ b/src/labrat/agent/providers/azure_responses.py
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,179 @@
 +"""Azure OpenAI Responses API provider (local patch for the DAB harness).
 +
 +Reuses the Codex provider's request builder / replay logic (stateless, store=False,
@@ -80,6 +80,7 @@ index 0000000..5fa8ff6
 +from pathlib import Path
 +from typing import Any
 +
++from custom_agents.ratelimit import SharedLimiter, estimate_tokens  # DAB harness (PYTHONPATH=repo root)
 +from labrat.agent.loop import ContentBlock, TextBlock
 +from labrat.agent.providers.base import ModelProvider, RateLimitError
 +from labrat.agent.providers.codex_subscription import (
@@ -93,84 +94,6 @@ index 0000000..5fa8ff6
 +_TIMEOUT_SECONDS = 600
 +_WINDOW = 60.0
 +_MAX_429_RETRIES = 12
-+
-+
-+class _SharedLimiter:
-+    """Cross-process sliding-window limiter (tokens + requests per 60 s) for one deployment.
-+
-+    State lives in a JSON file guarded by flock, so every eval_dab.py process that targets
-+    the same deployment shares one budget. Entries are reserved with an estimate before the
-+    request and corrected to the real usage afterwards.
-+    Env: LABRAT_AZURE_TPM (default 100000), LABRAT_AZURE_RPM (default 100).
-+    """
-+
-+    def __init__(self, deployment: str) -> None:
-+        d = Path(os.environ.get("LABRAT_AZURE_LIMIT_DIR", tempfile.gettempdir()))
-+        safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in deployment)
-+        self._path = d / f"labrat_azure_limit_{safe}.json"
-+        self._lock = d / f"labrat_azure_limit_{safe}.lock"
-+        self._tpm = int(os.environ.get("LABRAT_AZURE_TPM", "100000"))
-+        self._rpm = int(os.environ.get("LABRAT_AZURE_RPM", "100"))
-+
-+    def _locked(self, fn):  # type: ignore[no-untyped-def]
-+        with open(self._lock, "a+") as lf:
-+            fcntl.flock(lf, fcntl.LOCK_EX)
-+            try:
-+                try:
-+                    entries = json.loads(self._path.read_text())
-+                except Exception:
-+                    entries = []
-+                now = time.time()
-+                entries = [e for e in entries if now - e["t"] < _WINDOW]
-+                result = fn(entries, now)
-+                self._path.write_text(json.dumps(entries))
-+                return result
-+            finally:
-+                fcntl.flock(lf, fcntl.LOCK_UN)
-+
-+    def _try_reserve(self, est: int, rid: str) -> float:
-+        def fn(entries: list[dict[str, Any]], now: float) -> float:
-+            used = sum(e["tok"] for e in entries)
-+            fits_tokens = used + est <= self._tpm or not entries
-+            fits_requests = len(entries) < self._rpm
-+            if fits_tokens and fits_requests:
-+                entries.append({"id": rid, "t": now, "tok": est})
-+                return 0.0
-+            oldest = min(e["t"] for e in entries)
-+            return max(0.5, oldest + _WINDOW - now + 0.1)
-+
-+        return self._locked(fn)
-+
-+    async def acquire(self, est: int) -> str:
-+        rid = uuid.uuid4().hex
-+        while True:
-+            wait = await asyncio.to_thread(self._try_reserve, est, rid)
-+            if wait == 0.0:
-+                return rid
-+            await asyncio.sleep(min(wait, 10.0))
-+
-+    async def settle(self, rid: str, actual: int | None) -> None:
-+        def fn(entries: list[dict[str, Any]], now: float) -> None:
-+            for e in entries:
-+                if e["id"] == rid:
-+                    if actual is not None:
-+                        e["tok"] = actual
-+                    return
-+
-+        await asyncio.to_thread(self._locked, fn)
-+
-+    async def penalize(self, seconds: float) -> None:
-+        """After a 429 the server window is full: block our whole budget for ``seconds``."""
-+        def fn(entries: list[dict[str, Any]], now: float) -> None:
-+            entries.append({"id": uuid.uuid4().hex, "t": now - _WINDOW + seconds, "tok": self._tpm})
-+
-+        await asyncio.to_thread(self._locked, fn)
-+
-+
-+def _estimate_tokens(body: dict[str, Any]) -> int:
-+    chars = len(json.dumps(body.get("input", []), ensure_ascii=False))
-+    chars += len(body.get("instructions") or "") + len(json.dumps(body.get("tools", [])))
-+    return int(chars / 3.2) + 1500  # + reserve for output/reasoning
 +
 +
 +class AzureResponsesProvider(CodexSubscriptionProvider):
@@ -199,7 +122,7 @@ index 0000000..5fa8ff6
 +        self._model = model
 +        self._reasoning_effort = reasoning_effort or "medium"
 +        self._wire_reasoning_effort = self._reasoning_effort
-+        self._limiter = _SharedLimiter(model)
++        self._limiter = SharedLimiter(model)
 +
 +    def bind_conversation(self) -> ModelProvider:
 +        return AzureResponsesProvider(
@@ -242,12 +165,12 @@ index 0000000..5fa8ff6
 +        async def _emit() -> AsyncIterator[ContentBlock]:
 +            response = None
 +            for attempt in range(_MAX_429_RETRIES + 1):
-+                rid = await self._limiter.acquire(_estimate_tokens(body))
++                rid = await self._limiter.aacquire(estimate_tokens(json.dumps(body, ensure_ascii=False, default=str)))
 +                try:
 +                    response = await client.responses.create(**body)
 +                    break
 +                except openai.RateLimitError as exc:
-+                    await self._limiter.settle(rid, 0)
++                    await self._limiter.asettle(rid, 0)
 +                    hdr = {
 +                        k: v
 +                        for k, v in exc.response.headers.items()
@@ -266,10 +189,10 @@ index 0000000..5fa8ff6
 +                    except ValueError:
 +                        wait = 20.0
 +                    wait = min(max(wait, 5.0), 65.0)
-+                    await self._limiter.penalize(wait)
++                    await self._limiter.apenalize(wait)
 +                    await asyncio.sleep(wait)
 +                except Exception:
-+                    await self._limiter.settle(rid, 0)
++                    await self._limiter.asettle(rid, 0)
 +                    raise
 +            assert response is not None
 +            resp = response.model_dump(mode="json", exclude_none=True)
@@ -299,7 +222,7 @@ index 0000000..5fa8ff6
 +                    if text:
 +                        yield TextBlock(text=text)
 +            usage = _extract_usage({"type": "response.completed", "response": resp})
-+            await self._limiter.settle(
++            await self._limiter.asettle(
 +                rid, (usage["input_tokens"] + usage["output_tokens"]) if usage else None
 +            )
 +            if usage is not None:
