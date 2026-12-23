@@ -1,18 +1,16 @@
-"""react_validate: DataAgent + clarification step + adversarial validation with restart.
+"""react_validate: DataAgent + adversarial validation with restart.
 
 Flow (one cycle):
-  1. clarifier (<= clarifier_steps)  list_db/query_db read-only -> submit_brief -> TASK BRIEF
-     (what the question asks, how ambiguous phrases are read, what the data looks like; no solution method)
-  2. main loop (stock DataAgent tools, brief appended to the query) -> return_answer
-  3. validator (<= validator_steps)  gets the ORIGINAL question (+ brief as non-binding context), the answer and a
-     digest of the work; tries to COMPROMISE the answer with list_db/query_db/execute_python.
+  1. main loop (stock DataAgent tools) -> return_answer
+  2. validator (<= validator_steps)  gets the ORIGINAL question, the answer and a digest of the work; tries to
+     COMPROMISE the answer with list_db/query_db/execute_python.
      verdict ok | compromised (claim + concrete evidence; without evidence it is downgraded to ok)
-  compromised -> the whole cycle restarts from the clarifier with a fresh main conversation; only the reviewer's
-  findings (claim + evidence, not the previous answer) are carried over. At most max_restarts restarts; the last
+  compromised -> the whole cycle restarts with a fresh main conversation; only the reviewer's findings
+  (claim + evidence, not the previous answer) are carried over. At most max_restarts restarts; the last
   attempt's answer is returned without further validation.
 
-Config (--config key=value): clarifier_steps=5 validator_steps=8 max_restarts=2 use_clarifier=1 use_validator=1 lenient_exec=1
-The task's max_iterations caps the main loop of every cycle; clarifier/validator have their own step limits.
+Config (--config key=value): validator_steps=20 max_restarts=2 use_validator=1 lenient_exec=1
+The task's max_iterations caps the main loop of every cycle; the validator has its own step limit.
 """
 from __future__ import annotations
 
@@ -33,22 +31,6 @@ from common_scaffold.tools.BaseTool import BaseTool  # noqa: E402
 
 _STR = {"type": "string"}
 _STR_LIST = {"type": "array", "items": _STR}
-
-BRIEF_PARAMS = {
-    "type": "object",
-    "properties": {
-        "requirements": {**_STR_LIST, "description": "What the question literally asks for, as the question phrases it."},
-        "interpretations": {
-            "type": "array",
-            "description": "Phrases whose meaning is not fixed by the schema: the chosen (most literal) reading and the alternatives.",
-            "items": {"type": "object", "properties": {"phrase": _STR, "reading": _STR, "alternatives": _STR, "evidence": _STR},
-                      "required": ["phrase", "reading"]},
-        },
-        "data_facts": {**_STR_LIST, "description": "Facts about the data context that were verified with probes."},
-        "output_form": {**_STR, "description": "What the answer must contain and in what form, as asked."},
-    },
-    "required": ["requirements"],
-}
 
 VERDICT_PARAMS = {
     "type": "object",
@@ -137,13 +119,13 @@ class Phase:
 
 
 class ReactAgent(DataAgent):
-    def __init__(self, *, clarifier_steps=5, validator_steps=8, max_restarts=2,
-                 use_clarifier=True, use_validator=True, lenient_exec=True, **kw):
+    def __init__(self, *, validator_steps=20, max_restarts=2,
+                 use_validator=True, lenient_exec=True, **kw):
         self.main_cap = kw["max_iterations"]      # cap of the main loop in every cycle
         kw["max_iterations"] = 10 ** 9            # global cap is not used: phases have their own step limits
         super().__init__(**kw)
-        self.clarifier_steps, self.validator_steps, self.max_restarts = clarifier_steps, validator_steps, max_restarts
-        self.use_clarifier, self.use_validator = use_clarifier, use_validator
+        self.validator_steps, self.max_restarts = validator_steps, max_restarts
+        self.use_validator = use_validator
         self.lenient_exec = lenient_exec
         if lenient_exec:
             make_exec_lenient(self.tools["execute_python"])
@@ -151,7 +133,7 @@ class ReactAgent(DataAgent):
         self.phase: Phase | None = None
         self.task_text = self.messages[1]["content"]       # "QUERY: ... DATABASE DESCRIPTION: ..."
         self.base_system = self.messages[0]["content"]
-        self.events: list[dict] = []                       # clarifier / validator trace
+        self.events: list[dict] = []                       # validator trace
         self.threads: dict[str, list] = {}
         self._counters: dict[str, int] = {}
 
@@ -160,9 +142,6 @@ class ReactAgent(DataAgent):
         t = self.all_tools
         if kind == "main":
             return dict(t)
-        if kind == "clarifier":
-            return {"list_db": t["list_db"], "query_db": t["query_db"],
-                    "submit_brief": SubmitTool(self.tool_log_path, "submit_brief", P.BRIEF_TOOL_DESC, BRIEF_PARAMS)}
         return {"list_db": t["list_db"], "query_db": t["query_db"], "execute_python": t["execute_python"],
                 "submit_verdict": SubmitTool(self.tool_log_path, "submit_verdict", P.VERDICT_TOOL_DESC, VERDICT_PARAMS)}
 
@@ -223,47 +202,6 @@ class ReactAgent(DataAgent):
                 return
         super()._handle_tool_call(tool_call)
 
-    # ---- clarifier --------------------------------------------------------------------
-    @staticmethod
-    def render_brief(c: dict | None) -> str:
-        if not c:
-            return ""
-        out = ["TASK BRIEF:"]
-        if c.get("requirements"):
-            out += ["Requirements (as asked):"] + [f"  - {r}" for r in c["requirements"]]
-        if c.get("interpretations"):
-            out.append("Interpretations:")
-            for a in c["interpretations"]:
-                if isinstance(a, dict):
-                    out.append(f"  - \"{a.get('phrase')}\": {a.get('reading')}"
-                               + (f" [other readings: {a['alternatives']}]" if a.get("alternatives") else "")
-                               + (f" (evidence: {a['evidence']})" if a.get("evidence") else ""))
-        if c.get("data_facts"):
-            out += ["Data facts:"] + [f"  - {f}" for f in c["data_facts"]]
-        if c.get("output_form"):
-            out.append(f"Expected output: {c['output_form']}")
-        return "\n".join(out)
-
-    def clarify(self, findings: list[str]) -> dict | None:
-        user = self.task_text
-        if findings:
-            user += "\n\nREVIEWER FINDINGS FROM EARLIER ATTEMPTS:\n" + "\n".join(findings)
-        th = Thread([{"role": "system", "content": P.CLARIFIER_SYSTEM}, {"role": "user", "content": user}])
-        self._register("clarifier", th)
-        t0 = time.time()
-        res = self._run_steps(th, self._tools_for("clarifier"), Phase("clarifier", "submit_brief", True),
-                              "llm_calls_clarifier.jsonl", self.clarifier_steps,
-                              last_note="This is your last step: call submit_brief now with what you have.")
-        brief = None
-        if res:
-            try:
-                brief = json.loads(res)
-            except json.JSONDecodeError:
-                brief = {"requirements": [res]}   # plain-text fallback
-        self.events.append({"phase": "clarifier", "duration": round(time.time() - t0, 1),
-                            "with_findings": bool(findings), "brief": brief, "terminated": self.terminate_reason})
-        return brief
-
     # ---- validator --------------------------------------------------------------------
     def _digest(self, messages, limit=14000) -> str:
         lines, n = [], 0
@@ -283,9 +221,8 @@ class ReactAgent(DataAgent):
             text = text[: limit // 2] + "\n... (middle omitted) ...\n" + text[-limit // 2:]
         return text
 
-    def validate_answer(self, answer: str, brief: dict | None, main_messages) -> dict:
+    def validate_answer(self, answer: str, main_messages) -> dict:
         user = (f"ORIGINAL QUESTION AND DATABASE DESCRIPTION:\n{self.task_text}\n\n"
-                f"AGENT'S WORKING UNDERSTANDING (non-binding, may be wrong):\n{self.render_brief(brief) or '(none)'}\n\n"
                 f"AGENT'S FINAL ANSWER:\n{answer}\n\nDIGEST OF THE AGENT'S WORK "
                 f"(tool calls and result previews; [key var_...] names can be read in execute_python):\n{self._digest(main_messages)}")
         th = Thread([{"role": "system", "content": P.VALIDATOR_SYSTEM}, {"role": "user", "content": user}])
@@ -308,11 +245,8 @@ class ReactAgent(DataAgent):
         return v
 
     # ---- main control flow ------------------------------------------------------------
-    def _main_thread(self, brief, findings) -> Thread:
+    def _main_thread(self, findings) -> Thread:
         content, system = self.task_text, self.base_system
-        if brief:
-            content += "\n\n" + self.render_brief(brief)
-            system += P.MAIN_ADDENDUM
         if findings:
             content += P.FINDINGS_FOR_MAIN.format(findings="\n".join(findings))
         th = Thread([{"role": "system", "content": system}, {"role": "user", "content": content}])
@@ -327,8 +261,7 @@ class ReactAgent(DataAgent):
         try:
             for cycle in range(self.max_restarts + 1):
                 stats["cycles"] += 1
-                brief = self.clarify(findings) if self.use_clarifier else None
-                main = self._main_thread(brief, findings)
+                main = self._main_thread(findings)
                 res = self._run_steps(main, self._tools_for("main"), Phase("main"), "llm_calls.jsonl", self.main_cap)
                 main_reason = self.terminate_reason
                 if not res:                               # no answer in this cycle: keep the previous one
@@ -336,7 +269,7 @@ class ReactAgent(DataAgent):
                 last_answer = res
                 if not self.use_validator or cycle == self.max_restarts:
                     break
-                v = self.validate_answer(res, brief, main.messages)
+                v = self.validate_answer(res, main.messages)
                 stats["validations"] += 1
                 if v.get("verdict") != "compromised":
                     break
@@ -358,8 +291,8 @@ class ReactAgent(DataAgent):
 
         trace = {"timestamp": datetime.now().strftime("%Y%m%d_%H%M%S"), "start_time": run_start, "end_time": run_end,
                  "duration": run_end - run_start, "stats": stats, "findings": findings, "events": self.events,
-                 "config": {"clarifier_steps": self.clarifier_steps, "validator_steps": self.validator_steps,
-                            "max_restarts": self.max_restarts, "use_clarifier": self.use_clarifier,
+                 "config": {"validator_steps": self.validator_steps,
+                            "max_restarts": self.max_restarts, 
                             "use_validator": self.use_validator, "lenient_exec": self.lenient_exec},
                  "threads": self.threads}
         try:
@@ -390,10 +323,8 @@ class ReactValidateAgent(Agent):
         c = self.config
         root_name = f"custom_{task.run}_{next(tempfile._get_candidate_names())}"
         agent = ReactAgent(
-            clarifier_steps=int(c.get("clarifier_steps", 5)),
-            validator_steps=int(c.get("validator_steps", 8)),
+            validator_steps=int(c.get("validator_steps", 20)),
             max_restarts=int(c.get("max_restarts", 2)),
-            use_clarifier=_b(c.get("use_clarifier"), True),
             use_validator=_b(c.get("use_validator"), True),
             lenient_exec=_b(c.get("lenient_exec"), True),
             query_dir=task.query_dir,
