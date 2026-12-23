@@ -56,9 +56,11 @@ def attach_sql_hints(agent: DataAgent) -> None:
             hint = ""
             if kind in SQL_KINDS and name in q.db_clients:
                 try:
-                    if name not in catalogs:
-                        catalogs[name] = fetch_catalog(q.db_clients[name])
-                    hint = "; ".join(schema_hints(val_args["exec_args"]["sql"], catalogs[name], kind))
+                    for n, c in q.db_clients.items():  # catalogs of all SQL databases of the task
+                        if n not in catalogs and c["db_type"] in SQL_KINDS:
+                            catalogs[n] = fetch_catalog(c)
+                    others = {n: c for n, c in catalogs.items() if n != name}
+                    hint = "; ".join(schema_hints(val_args["exec_args"]["sql"], catalogs[name], kind, others))
                 except Exception:
                     hint = ""
             if hint:

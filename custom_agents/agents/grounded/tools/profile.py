@@ -105,6 +105,9 @@ def build_profile(db_clients: dict, *, budget_s: float = 60.0, table_budget: int
     if not sql_dbs:
         return ""
     lines: list[str] = []
+    if len(sql_dbs) > 1:
+        lines.append("Each database is queried separately (query_db takes one db_name); combine databases by "
+                     "joining the stored results in execute_python.")
     all_tables = []  # (db, table, cols)
     for dbn, db in sql_dbs.items():
         t0 = time.time()
@@ -194,6 +197,8 @@ def build_profile(db_clients: dict, *, budget_s: float = 60.0, table_budget: int
         except Exception:
             continue
         r = analyze_join(lk, rk, ltr, rtr)
+        if ac.lower() != bc.lower() and "best_normalisation" not in r:
+            continue  # differently named columns: only interesting when the keys match after normalisation
         jl.append(f"- `{adb}.{at}.{ac}` -> `{bdb}.{bt}.{bc}`: {r['verdict']}")
     if jl:
         lines.append("Candidate join keys (checked on actual values; re-check with verify_join if unsure):")

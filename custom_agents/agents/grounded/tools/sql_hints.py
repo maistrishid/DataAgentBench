@@ -26,8 +26,13 @@ def _quoted(node) -> bool:
     return bool(isinstance(ident, exp.Identifier) and ident.args.get("quoted"))
 
 
-def schema_hints(sql: str, catalog: dict[str, list[tuple[str, str]]], db_type: str) -> list[str]:
-    """Human-readable hints; [] when nothing is wrong with names or the SQL cannot be parsed."""
+def schema_hints(sql: str, catalog: dict[str, list[tuple[str, str]]], db_type: str,
+                 others: dict[str, dict] | None = None) -> list[str]:
+    """Human-readable hints; [] when nothing is wrong with names or the SQL cannot be parsed.
+
+    `others` maps the names of the task's other databases to their catalogs: a table that exists
+    there is reported as living in another database (query_db runs on one database at a time).
+    """
     if not catalog:
         return []
     real_tables = {t.lower(): t for t in catalog}
@@ -45,6 +50,7 @@ def schema_hints(sql: str, catalog: dict[str, list[tuple[str, str]]], db_type: s
     derived |= {s.alias.lower() for s in tree.find_all(exp.Subquery) if s.alias}
 
     hints: list[str] = []
+    unknown_table = False
     alias_map: dict[str, str] = {}
     in_scope: list[str] = []
     for tbl in tree.find_all(exp.Table):
@@ -58,9 +64,19 @@ def schema_hints(sql: str, catalog: dict[str, list[tuple[str, str]]], db_type: s
             if db_type == "postgres" and real != real.lower() and not _quoted(tbl):
                 hints.append(f'table {name}: real name is mixed-case, write it as "{real}" (double quotes)')
         else:
+            unknown_table = True
+            elsewhere = [d for d, cat in (others or {}).items() if name.lower() in {t.lower() for t in cat}]
+            if elsewhere:
+                hints.append(f"table `{name}` is not in this database; it lives in {', '.join(f'`{d}`' for d in elsewhere)}. "
+                             "query_db runs on one database at a time: query each database separately and join "
+                             "the stored results in execute_python")
+                continue
             sug = _suggest(name, list(real_tables))
             hints.append(f"unknown table `{name}`" + (f"; did you mean: {', '.join(real_tables[s] for s in sug)}" if sug else ""))
 
+    if unknown_table:
+        return hints  # column names cannot be resolved reliably without the tables
+    nested = len(list(tree.find_all(exp.Select))) > 1  # subqueries: unqualified columns may come from them
     seen: set[tuple] = set()
     for col in tree.find_all(exp.Column):
         cname = col.name
@@ -76,7 +92,7 @@ def schema_hints(sql: str, catalog: dict[str, list[tuple[str, str]]], db_type: s
             if cname.lower() in derived:
                 continue
             pool = {t: cols[t] for t in set(in_scope)}
-            if cte_names:
+            if cte_names or nested:
                 pool = {}  # unqualified columns may come from a CTE projection: fail-open
         if not pool:
             continue
