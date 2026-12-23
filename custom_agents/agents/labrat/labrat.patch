@@ -236,6 +236,32 @@ index 0000000..d62e3b1
 +            self._expected_assistant_cursor = _response_output_cursor(output_items)
 +
 +        return _emit()
+diff --git a/src/labrat/db/duckdb_engine.py b/src/labrat/db/duckdb_engine.py
+index 14850ca..0c227cf 100644
+--- a/src/labrat/db/duckdb_engine.py
++++ b/src/labrat/db/duckdb_engine.py
+@@ -1,5 +1,6 @@
+ """DuckDB connection implementation."""
+ 
++import os
+ from pathlib import Path
+ from typing import ClassVar
+ 
+@@ -40,6 +41,14 @@ class DuckDBConnection(Connection):
+ 
+     def connect(self) -> None:
+         self._conn = duckdb.connect(self._path, read_only=self._read_only)
++        # Harness resource caps (opt-in via env): bound memory and spill to disk instead of OOM.
++        mem = os.environ.get("LABRAT_DUCKDB_MEMORY_LIMIT")
++        if mem:
++            self._conn.execute(f"SET memory_limit='{mem}'")
++        tmp = os.environ.get("LABRAT_DUCKDB_TEMP_DIR")
++        if tmp:
++            os.makedirs(tmp, exist_ok=True)
++            self._conn.execute(f"SET temp_directory='{tmp}'")
+         # Session macro for diacritic/whitespace/case-insensitive matching. TEMPORARY so it
+         # works even on a read-only database (temp objects live in an in-memory schema).
+         self._conn.execute(_NORMALIZE_TEXT_MACRO)
 diff --git a/src/labrat/eval/benchmarks/dab/env.py b/src/labrat/eval/benchmarks/dab/env.py
 index 35bd50b..6dcd2fb 100644
 --- a/src/labrat/eval/benchmarks/dab/env.py

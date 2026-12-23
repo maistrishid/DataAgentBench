@@ -50,6 +50,9 @@ class LabratAgent(Agent):
         cmd += self.config.get("extra", "").split()
         env = {**os.environ, "PG_HOST": str(PG_HOST), "PG_PORT": str(PG_PORT), "PG_USER": str(PG_USER),
                "PGPASSWORD": str(PG_PASSWORD),
+               # bound DuckDB memory, spill to the trial dir (override via env if needed)
+               "LABRAT_DUCKDB_MEMORY_LIMIT": os.environ.get("LABRAT_DUCKDB_MEMORY_LIMIT", "6GB"),
+               "LABRAT_DUCKDB_TEMP_DIR": str(out / "duckdb_tmp"),
                # lets the provider inside LabRat's venv import custom_agents.ratelimit
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
         proc = subprocess.run(cmd, cwd=LABRAT_DIR, env=env, capture_output=True, text=True,
