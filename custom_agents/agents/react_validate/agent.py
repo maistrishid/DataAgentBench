@@ -11,7 +11,7 @@ Flow (one cycle):
   findings (claim + evidence, not the previous answer) are carried over. At most max_restarts restarts; the last
   attempt's answer is returned without further validation.
 
-Config (--config key=value): clarifier_steps=5 validator_steps=8 max_restarts=2 use_clarifier=1 use_validator=1
+Config (--config key=value): clarifier_steps=5 validator_steps=8 max_restarts=2 use_clarifier=1 use_validator=1 lenient_exec=1
 The task's max_iterations caps the main loop of every cycle; clarifier/validator have their own step limits.
 """
 from __future__ import annotations
@@ -61,6 +61,44 @@ VERDICT_PARAMS = {
     "required": ["verdict"],
 }
 
+RESULT_MARKER = "__RESULT__:"
+EXEC_SPEC_HINT = (" Large stored results are available as a relative file path in the variable: open it directly with "
+                  "open(var) (the working directory is the current directory).")
+
+
+def _lenient_output(output: str) -> str:
+    """Make the stdout of an execute_python call acceptable to the harness's strict `__RESULT__:` + JSON parser.
+    Valid output is returned unchanged; otherwise the raw text is wrapped as a JSON string."""
+    m = re.search(re.escape(RESULT_MARKER) + r"(.*)$", output, re.DOTALL)
+    if m:
+        body = m.group(1).strip()
+        try:
+            json.loads(body)
+            return output
+        except json.JSONDecodeError:
+            return f"{RESULT_MARKER}\n{json.dumps(body)}"
+    return f"{RESULT_MARKER}\n{json.dumps(output.strip())}"
+
+
+def make_exec_lenient(tool) -> None:
+    """Instance-level wrap of the stock ExecTool (common_scaffold is not modified): successful runs whose output
+    lacks the marker / is not JSON are returned as plain text instead of failing; the spec gets a file-path hint."""
+    orig_run, orig_spec = tool.run_python, tool.get_spec
+
+    def run_python(code):
+        res = orig_run(code)
+        if getattr(res, "exit_code", None) == 0 and isinstance(getattr(res, "output", None), str):
+            res.output = _lenient_output(res.output)
+        return res
+
+    def get_spec():
+        spec = orig_spec()
+        spec["function"]["description"] += EXEC_SPEC_HINT
+        return spec
+
+    tool.run_python, tool.get_spec = run_python, get_spec
+
+
 _READONLY_FIRST = {"select", "with", "show", "describe", "desc", "explain", "values", "pragma", "summarize", "from"}
 
 
@@ -100,12 +138,15 @@ class Phase:
 
 class ReactAgent(DataAgent):
     def __init__(self, *, clarifier_steps=5, validator_steps=8, max_restarts=2,
-                 use_clarifier=True, use_validator=True, **kw):
+                 use_clarifier=True, use_validator=True, lenient_exec=True, **kw):
         self.main_cap = kw["max_iterations"]      # cap of the main loop in every cycle
         kw["max_iterations"] = 10 ** 9            # global cap is not used: phases have their own step limits
         super().__init__(**kw)
         self.clarifier_steps, self.validator_steps, self.max_restarts = clarifier_steps, validator_steps, max_restarts
         self.use_clarifier, self.use_validator = use_clarifier, use_validator
+        self.lenient_exec = lenient_exec
+        if lenient_exec:
+            make_exec_lenient(self.tools["execute_python"])
         self.all_tools = dict(self.tools)
         self.phase: Phase | None = None
         self.task_text = self.messages[1]["content"]       # "QUERY: ... DATABASE DESCRIPTION: ..."
@@ -319,7 +360,7 @@ class ReactAgent(DataAgent):
                  "duration": run_end - run_start, "stats": stats, "findings": findings, "events": self.events,
                  "config": {"clarifier_steps": self.clarifier_steps, "validator_steps": self.validator_steps,
                             "max_restarts": self.max_restarts, "use_clarifier": self.use_clarifier,
-                            "use_validator": self.use_validator},
+                            "use_validator": self.use_validator, "lenient_exec": self.lenient_exec},
                  "threads": self.threads}
         try:
             trace.update(self.to_dict())
@@ -354,6 +395,7 @@ class ReactValidateAgent(Agent):
             max_restarts=int(c.get("max_restarts", 2)),
             use_clarifier=_b(c.get("use_clarifier"), True),
             use_validator=_b(c.get("use_validator"), True),
+            lenient_exec=_b(c.get("lenient_exec"), True),
             query_dir=task.query_dir,
             db_description=task.db_description,
             db_config_path=task.db_config_path,
