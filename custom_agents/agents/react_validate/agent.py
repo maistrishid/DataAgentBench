@@ -10,6 +10,7 @@ Flow (one cycle):
   attempt's answer is returned without further validation.
 
 Config (--config key=value): validator_steps=20 max_restarts=2 use_validator=1 lenient_exec=1
+  validator_llm=<deployment> validator_env=<env file with AZURE_* of the validator's resource>  (default: same model as main)
 The task's max_iterations caps the main loop of every cycle; the validator has its own step limit.
 """
 from __future__ import annotations
@@ -120,12 +121,16 @@ class Phase:
 
 class ReactAgent(DataAgent):
     def __init__(self, *, validator_steps=20, max_restarts=2,
-                 use_validator=True, lenient_exec=True, **kw):
+                 use_validator=True, lenient_exec=True, validator_llm="", validator_env="", **kw):
         self.main_cap = kw["max_iterations"]      # cap of the main loop in every cycle
         kw["max_iterations"] = 10 ** 9            # global cap is not used: phases have their own step limits
         super().__init__(**kw)
         self.validator_steps, self.max_restarts = validator_steps, max_restarts
         self.use_validator = use_validator
+        # Optional separate model for the validator phase: own client/credentials (read from validator_env into memory only).
+        self._main_llm = (self.client, self.deployment_name, self.use_responses_api)
+        self._val_llm = self._build_validator_llm(validator_llm, validator_env) if validator_llm else self._main_llm
+        self.validator_llm = validator_llm or self.deployment_name
         self.lenient_exec = lenient_exec
         if lenient_exec:
             make_exec_lenient(self.tools["execute_python"])
@@ -150,7 +155,22 @@ class ReactAgent(DataAgent):
         self._counters[kind] = n + 1
         self.threads[f"{kind}_{n}"] = thread.messages
 
+    @staticmethod
+    def _build_validator_llm(name: str, env_file: str):
+        from dotenv import dotenv_values
+        from openai import AzureOpenAI
+        if "gpt" not in name.lower():
+            raise ValueError(f"validator_llm supports Azure gpt deployments only: {name}")
+        env = dotenv_values(ROOT / env_file) if env_file else {}
+        if not env.get("AZURE_API_KEY") or not env.get("AZURE_API_BASE"):
+            raise ValueError(f"validator_env {env_file!r} lacks AZURE_API_KEY/AZURE_API_BASE")
+        client = AzureOpenAI(api_key=env["AZURE_API_KEY"], api_version=env.get("AZURE_API_VERSION"),
+                             azure_endpoint=env["AZURE_API_BASE"])
+        use_resp = str(env.get("USE_RESPONSES_API", "")).strip().lower() in ("1", "true", "yes")
+        return client, name, use_resp
+
     def _activate(self, thread: Thread, tools, phase: Phase, log_name: str):
+        self.client, self.deployment_name, self.use_responses_api = self._val_llm if phase.name == "validator" else self._main_llm
         self.messages = thread.messages
         self._prev_response_id, self._responses_sent_idx = thread.prev_id, thread.sent_idx
         self.tools, self.phase = tools, phase
@@ -291,7 +311,7 @@ class ReactAgent(DataAgent):
 
         trace = {"timestamp": datetime.now().strftime("%Y%m%d_%H%M%S"), "start_time": run_start, "end_time": run_end,
                  "duration": run_end - run_start, "stats": stats, "findings": findings, "events": self.events,
-                 "config": {"validator_steps": self.validator_steps,
+                 "config": {"validator_steps": self.validator_steps, "validator_llm": self.validator_llm,
                             "max_restarts": self.max_restarts, 
                             "use_validator": self.use_validator, "lenient_exec": self.lenient_exec},
                  "threads": self.threads}
@@ -326,6 +346,8 @@ class ReactValidateAgent(Agent):
             validator_steps=int(c.get("validator_steps", 20)),
             max_restarts=int(c.get("max_restarts", 2)),
             use_validator=_b(c.get("use_validator"), True),
+            validator_llm=str(c.get("validator_llm", "")),
+            validator_env=str(c.get("validator_env", "")),
             lenient_exec=_b(c.get("lenient_exec"), True),
             query_dir=task.query_dir,
             db_description=task.db_description,
