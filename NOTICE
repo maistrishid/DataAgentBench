@@ -1,0 +1,22 @@
+This repository contains code adapted from third-party projects.
+
+LabRat — https://github.com/esagduyu/labrat
+Copyright (c) Ege Sagduyu. Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0).
+Adapted from commit 4223caf. Modified files and what they derive from:
+
+  custom_agents/agents/grounded/tools/sql_hints.py
+      from src/labrat/agent/tools/check_sql.py (schema resolution, "did you mean" suggestions);
+      changed to run on failed queries against our sqlite/duckdb/postgres clients, plus a
+      PostgreSQL mixed-case quoting check.
+  custom_agents/agents/grounded/tools/joins.py, verify_join_tool.py
+      from src/labrat/agent/tools/verify_join.py and the join-key normalisation in
+      src/labrat/maze/cartographer.py (_JOIN_TRANSFORMS); reimplemented in Python so it works
+      across databases and for MongoDB.
+  custom_agents/agents/grounded/tools/profile.py
+      from src/labrat/maze/cartographer.py (quick reference, dimensions, code/name notes, key
+      tables, candidate joins) and src/labrat/maze/semantic_claims.py (code-shape regex);
+      LLM passes, Scent documents and DuckDB-only SQL were dropped. The
+      JSON-like-text detector is new.
+
+Because these files are derived from AGPL-3.0 code, this project is distributed under the
+AGPL-3.0 as well (see LICENSE). Ideas and thresholds credited above are LabRat's; mistakes are ours.
