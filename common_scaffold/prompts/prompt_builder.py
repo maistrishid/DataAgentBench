@@ -81,7 +81,7 @@ def init_messages(user_query: str, db_description: str, deployment_name: str, sy
         if deployment_name.lower() == "gemini-2.5-flash":
             tool_call_instructions = GEMINI_25FLASH_TOOL_CALL_INSTRUCTIONS
             system_prompt_suffix = "\n\n" + GEMINI_25FLASH_WARNING # MALFORMED_FUCTION_CALL fix: https://www.linkedin.com/pulse/3-step-fix-persistent-malformedfunctioncall-error-production-gupta-fssne/
-    elif "gpt" in deployment_name.lower():
+    elif "gpt" in deployment_name.lower() or "grok" in deployment_name.lower():
         tool_call_instructions = GPT_TOOL_CALL_INSTRUCTIONS
     elif "kimi" in deployment_name.lower():
         tool_call_instructions = KIMI_TOOL_CALL_INSTRUCTINOS

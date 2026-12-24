@@ -80,7 +80,7 @@ class DataAgent:
         self._prev_response_id = None   # Responses API server-side conversation state
         self._responses_sent_idx = 0    # index in self.messages up to which items were already sent
         self.logger.info(f"\tuse_responses_api: {self.use_responses_api}")
-        if "gpt" in deployment_name.lower():
+        if "gpt" in deployment_name.lower() or "grok" in deployment_name.lower():
             self.client = AzureOpenAI(
                 api_key=os.getenv("AZURE_API_KEY"),
                 api_version=os.getenv("AZURE_API_VERSION"),
