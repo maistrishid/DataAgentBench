@@ -8,13 +8,15 @@ What is combined (nothing in common_scaffold/, react_validate/ or grounded/ is m
                (which receives the same text) see the same observed facts
 
 Config (--config key=value): the react_validate options (validator_steps=20 max_restarts=2 use_validator=1
-lenient_exec=1 validator_llm= validator_env=) plus the grounded switches sql_hints=1 verify_join=1 profile=1.
+lenient_exec=1 validator_llm= validator_env=) plus the grounded switches sql_hints=1 verify_join=1 profile=1,
+and query_timeout=180 (seconds per database query, 0 = stock behaviour without a limit; custom_agents/query_timeout.py).
 """
 from __future__ import annotations
 
 import shutil
 import tempfile
 
+from custom_agents import query_timeout
 from custom_agents.agents.grounded.agent import PROFILE_HEADER, _on, attach_sql_hints
 from custom_agents.agents.react_validate.agent import ReactAgent, _b
 from custom_agents.base import Agent, AgentResult, Task
@@ -33,6 +35,7 @@ class GroundedValidateAgent(Agent):
 
     def solve(self, task: Task) -> AgentResult:
         c = self.config
+        query_timeout.install(float(c.get("query_timeout", 180)))
         root_name = f"custom_{task.run}_{next(tempfile._get_candidate_names())}"
         agent = GroundedReactAgent(
             validator_steps=int(c.get("validator_steps", 20)),
