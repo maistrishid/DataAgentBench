@@ -1,9 +1,15 @@
-"""Baseline: the stock DataAgent scaffold (common_scaffold/DataAgent.py)."""
+"""Baseline: the stock DataAgent scaffold (common_scaffold/DataAgent.py).
+
+Only option: --config query_timeout=<seconds> cancels any database query that runs longer (see
+custom_agents/query_timeout.py); 0 (default) keeps the stock tools without a limit. Prompt, tools and
+agent loop are untouched.
+"""
 import json
 import shutil
 import sys
 import tempfile
 
+from custom_agents import query_timeout
 from custom_agents.base import ROOT, Agent, AgentResult, Task
 
 sys.path.insert(0, str(ROOT))
@@ -14,6 +20,7 @@ class BaselineAgent(Agent):
     name = "baseline"
 
     def solve(self, task: Task) -> AgentResult:
+        query_timeout.install(float(self.config.get("query_timeout", 0)))
         root_name = f"custom_{task.run}_{next(tempfile._get_candidate_names())}"
         agent = DataAgent(
             query_dir=task.query_dir,
